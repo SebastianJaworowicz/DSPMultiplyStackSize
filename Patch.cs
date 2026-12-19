@@ -1,161 +1,138 @@
-﻿using BepInEx;
-using BepInEx.Configuration;
-using UnityEngine;
-using UnityEngine.UI;
-using UnityEngine.Events;
-using UnityEngine.EventSystems;
-using System.Reflection.Emit;
-using System.Collections.Generic;
-using System.ComponentModel;
-using System.Linq;
-using System.Text;
 using System;
-using System.IO;
-using BepInEx.Logging;
 using HarmonyLib;
-using System.Reflection;
-using System.Security;
-using System.Security.Permissions;
-using UnityEngine.Rendering;
-using Steamworks;
-using rail;
-
-[module: UnverifiableCode]
-[assembly: SecurityPermission(SecurityAction.RequestMinimum, SkipVerification = true)]
-
+using UnityEngine.UI;
 
 namespace DSPMultiplyStackSize
 {
     [HarmonyPatch]
     internal class Patch
     {
-
         public static ItemProto selectedProto;
 
-        //アイテムをクリックしたら情報を表示
+        internal static ItemProto[] GetPickerItems(UIItemPicker picker)
+        {
+            return Traverse.Create(picker).Field("protoArray").GetValue<ItemProto[]>();
+        }
+
         [HarmonyPrefix, HarmonyPatch(typeof(UIItemPicker), "OnBoxMouseDown")]
-        public static bool UIItemPicker_OnBoxMouseDowne_PrePatch(UIItemPicker __instance)
+        public static bool UIItemPicker_OnBoxMouseDown_Prefix(UIItemPicker __instance)
         {
-            if (Main.stackSizeChangerMode)
+            if (!UI.EditorReady || !Main.stackSizeChangerMode)
+                return true;
+
+            var items = GetPickerItems(__instance);
+            int index = Traverse.Create(__instance).Field("hoveredIndex").GetValue<int>();
+            selectedProto = items != null && index >= 0 && index < items.Length ? items[index] : null;
+            if (selectedProto == null)
             {
-                if (__instance.hoveredIndex >= 0)
-                {
-                    selectedProto = __instance.protoArray[__instance.hoveredIndex];
-                    if (selectedProto != null)
-                    {
-                        //UI.selectedItem.SetActive(true);
-                        UI.selectedItemName.GetComponent<Text>().text = selectedProto.name;
-                        UI.selectedItemIcon.transform.Find("icon 1").gameObject.SetActive(true);
-                        UI.selectedItemIcon.transform.Find("icon 1").GetComponent<Image>().sprite = selectedProto.iconSprite;
-                        UI.selectedItemStackSizeInput.GetComponent<InputField>().text = selectedProto.StackSize.ToString();
-                        return false;
-                    }
-                }else
-                {
-                    //UI.selectedItem.SetActive(false);
-                    UI.selectedItemName.GetComponent<Text>().text = "";
-                    UI.selectedItemIcon.transform.Find("icon 1").gameObject.SetActive(false);
-                    UI.selectedItemStackSizeInput.GetComponent<InputField>().text = "";
-                }
+                UI.ClearSelection();
+                return true;
             }
-            return true;
+
+            UI.selectedItemName.GetComponent<Text>().text = selectedProto.name;
+            var icon = UI.selectedItemIcon.transform.Find("icon 1");
+            if (icon != null)
+            {
+                icon.gameObject.SetActive(true);
+                icon.GetComponent<Image>().sprite = selectedProto.iconSprite;
+            }
+            UI.selectedItemStackSizeInput.GetComponent<InputField>().text = selectedProto.StackSize.ToString();
+            return false;
         }
 
-        //タブを切り替えたら選択アイテムをリセット
         [HarmonyPostfix, HarmonyPatch(typeof(UIItemPicker), "OnTypeButtonClick")]
-        public static void UIItemPicker_OnTypeButtonClick_PostPatch(UIItemPicker __instance)
+        public static void UIItemPicker_OnTypeButtonClick_Postfix()
         {
-            if (Main.stackSizeChangerMode)
+            if (UI.EditorReady && Main.stackSizeChangerMode)
             {
-                //UI.selectedItem.SetActive(false);
-                UI.selectedItemName.GetComponent<Text>().text = "";
-                UI.selectedItemIcon.transform.Find("icon 1").gameObject.SetActive(false);
-                UI.selectedItemStackSizeInput.GetComponent<InputField>().text = "";
+                UI.ClearSelection();
                 UI.refreshNumTexts();
             }
         }
 
-        //スタックサイズを表示
         [HarmonyPostfix, HarmonyPatch(typeof(UIItemPicker), "_OnOpen")]
-        public static void UIItemPicker_OnUpdate_Patch(UIItemPicker __instance)
+        public static void UIItemPicker_OnOpen_Postfix()
         {
-            if (Main.stackSizeChangerMode)
+            if (!UI.EditorReady) return;
+            bool editing = Main.stackSizeChangerMode;
+            UI.numTextsBase.SetActive(editing);
+            UI.resetButton.SetActive(editing);
+            UI.selectedItem.SetActive(editing);
+            if (editing)
             {
-                UI.numTextsBase.SetActive(true);
-                UI.btnBox.SetActive(true);
-                UI.resetButton.SetActive(true);
-                UI.selectedItem.SetActive(true);
-                UI.selectedItemName.GetComponent<Text>().text = "";
-                UI.selectedItemIcon.transform.Find("icon 1").gameObject.SetActive(false);
-                UI.selectedItemStackSizeInput.GetComponent<InputField>().text = "";
+                UI.ClearSelection();
                 UI.refreshNumTexts();
             }
-            else
-            {
-                UI.selectedItem.SetActive(false);
-                UI.numTextsBase.SetActive(false);
-                UI.btnBox.SetActive(false);
-                UI.resetButton.SetActive(false);
-            }
-
         }
 
-        //スタックサイズを表示
         [HarmonyPostfix, HarmonyPatch(typeof(UIItemPicker), "_OnClose")]
-        public static void UIItemPicker_Close_Patch(UIItemPicker __instance)
+        public static void UIItemPicker_OnClose_Postfix()
         {
             Main.stackSizeChangerMode = false;
+            selectedProto = null;
         }
 
+        internal static void SetStackSize(ItemProto item, int stackSize)
+        {
+            item.StackSize = stackSize;
+            var cache = StorageComponent.itemStackCount;
+            if (cache != null && item.ID >= 0 && item.ID < cache.Length)
+                cache[item.ID] = stackSize;
+        }
 
-
-        //起動後のスタックサイズ修正
-        [HarmonyPostfix,HarmonyPatch(typeof(VFPreload), "InvokeOnLoadWorkEnded")]
-        [HarmonyPriority(1)]
-
+        [HarmonyPostfix, HarmonyPatch(typeof(VFPreload), "InvokeOnLoadWorkEnded")]
+        [HarmonyPriority(Priority.Last)]
         public static void VFPreload_PreloadThread_Patch()
         {
-            if (!Main.StackSizeUpdated)
+            if (Main.StackSizeUpdated || LDB.items?.dataArray == null) return;
+            LogManager.Logger.LogInfo("Apply Multiply Stack Size.");
+            int count = 0;
+            foreach (var item in LDB.items.dataArray)
             {
-                LogManager.Logger.LogInfo("Apply Multiply Stack Size.");
-                foreach (var item in LDB.items.dataArray)
+                if (item == null) continue;
+                if (!Main.stackSizeDictionaryOrigin.TryGetValue(item.ID, out int defaultStack))
                 {
-                    if (item != null)
-                    {
-                        int stacksize = item.StackSize * Main.configMultiplyStackSize.Value;
-                        Main.stackSizeDictionaryOrigin.Add(item.ID, stacksize);
-                        if (Main.stackSizeDictionary.ContainsKey(item.ID))
-                        {
-                            stacksize = Main.stackSizeDictionary[item.ID];
-                        }
-                        item.StackSize = stacksize;
-                        StorageComponent.itemStackCount[item.ID] = stacksize;
-                    }
+                    defaultStack = StackSizeMath.MultiplyStackSize(item.StackSize, Main.configMultiplyStackSize.Value);
+                    Main.stackSizeDictionaryOrigin[item.ID] = defaultStack;
                 }
-                Main.StackSizeUpdated = true;
+                int stackSize = Main.stackSizeDictionary.TryGetValue(item.ID, out int customStack) ? customStack : defaultStack;
+                SetStackSize(item, stackSize);
+                count++;
             }
+            Main.StackSizeUpdated = true;
+            LogManager.Logger.LogInfo($"Stack sizes updated successfully: {count} items, multiplier {Main.configMultiplyStackSize.Value}.");
         }
 
-        //メカのワーパースロットのスタックサイズ修正１
-        [HarmonyPostfix,HarmonyPatch(typeof(Mecha), "Init")]
-        public static void Mecha_Init_Patch(Mecha __instance)
+        // Apply capacity during game initialization, independently of the mecha UI.
+        [HarmonyPostfix, HarmonyPatch(typeof(Mecha), "Init")]
+        public static void Mecha_Init_Postfix(Mecha __instance)
         {
-            if (Main.editWarperSlotStackSize.Value)
-            {
-                __instance.warpStorage.SetFilter(0, 1210, LDB.items.Select(1210).StackSize);
-            }
+            UpdateWarperStorage(__instance.warpStorage);
         }
 
-        //メカのワーパースロットのスタックサイズ修正２
-        [HarmonyPostfix,HarmonyPatch(typeof(Mecha), "SetForNewGame")]
-        public static void Mecha_SetForNewGame_Patch(Mecha __instance)
+        [HarmonyPostfix, HarmonyPatch(typeof(Mecha), "SetForNewGame")]
+        public static void Mecha_SetForNewGame_Postfix(Mecha __instance)
         {
-            if (Main.editWarperSlotStackSize.Value)
-            {
-                __instance.warpStorage.SetFilter(0, 1210, LDB.items.Select(1210).StackSize);
-            }
+            UpdateWarperStorage(__instance.warpStorage);
         }
 
+        // Refresh capacity when opening the UI, including after a per-item override.
+        [HarmonyPostfix, HarmonyPatch(typeof(UIMechaWindow), "_OnOpen")]
+        public static void UIMechaWindow_OnOpen_Postfix(UIMechaWindow __instance)
+        {
+            if (!Main.editWarperSlotStackSize.Value || __instance.warpGrid == null) return;
+            UpdateWarperStorage(Traverse.Create(__instance.warpGrid).Field("storage").GetValue<StorageComponent>());
+        }
 
+        private static void UpdateWarperStorage(StorageComponent storage)
+        {
+            if (!Main.editWarperSlotStackSize.Value) return;
+            const int warperId = 1210;
+            var item = LDB.items?.Select(warperId);
+            if (storage?.grids == null || storage.grids.Length == 0 || item == null) return;
+            storage.grids[0].filter = warperId;
+            if (storage.grids[0].itemId == 0) storage.grids[0].itemId = warperId;
+            if (storage.grids[0].itemId == warperId) storage.grids[0].stackSize = item.StackSize;
+        }
     }
 }

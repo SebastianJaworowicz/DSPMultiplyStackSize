@@ -1,25 +1,7 @@
-﻿using BepInEx;
-using BepInEx.Configuration;
+using System;
+using HarmonyLib;
 using UnityEngine;
 using UnityEngine.UI;
-using UnityEngine.Events;
-using UnityEngine.EventSystems;
-using System.Reflection.Emit;
-using System.Collections.Generic;
-using System.ComponentModel;
-using System.Linq;
-using System.Text;
-using System;
-using System.IO;
-using BepInEx.Logging;
-using HarmonyLib;
-using System.Reflection;
-using System.Security;
-using System.Security.Permissions;
-using UnityEngine.Rendering;
-using Steamworks;
-using rail;
-using TranslationCommon.SimpleJSON;
 
 namespace DSPMultiplyStackSize
 {
@@ -36,10 +18,10 @@ namespace DSPMultiplyStackSize
         public static GameObject stackSizeLabel;
         public static GameObject applyButton;
         public static GameObject resetButton;
-        public static GameObject btnBox;
         public static GameObject numTextsBase;
         public static Text prefabNumText;
-        public static Text[] numTexts = new Text[Main.maxIndex];
+        public static Text[] numTexts;
+        public static bool EditorReady { get; private set; }
         public static GameObject selectedItemIcon;
 
 
@@ -47,23 +29,71 @@ namespace DSPMultiplyStackSize
         public static Color editedColor = new Color(1.0f, 0.6f, 0.0f, 0.9f);
 
 
-        public static void Create()
+        private static T GetOrAddComponent<T>(GameObject target) where T : Component
         {
-            ItemPicker = UIRoot.instance.uiGame.itemPicker.gameObject;
-            //ItemPicker.name = "ItemPicker";
-            prefabNumText = Instantiate(GameObject.Find("UI Root/Overlay Canvas/In Game/Windows/Player Inventory/prefab-number-text").GetComponent<Text>(), ItemPicker.transform.Find("content").gameObject.transform);
-            prefabNumText.fontSize = 14;
-            prefabNumText.gameObject.GetComponent<Outline>().effectDistance = new Vector2(2, 2);
-            prefabNumText.gameObject.GetComponent<Outline>().enabled = true;
-            prefabNumText.gameObject.GetComponent<Shadow>().effectDistance = new Vector2(2, 2);
-            prefabNumText.gameObject.GetComponent<Shadow>().enabled = true;
-            prefabNumText.gameObject.GetComponent<RectTransform>().sizeDelta = new Vector2(46, 24);
+            var component = target.GetComponent<T>();
+            return component != null ? component : target.AddComponent<T>();
+        }
 
-            //LogManager.Logger.LogInfo("-------------------------------------------------------------prefabNumText");
+        private static void DestroyChildIfPresent(Transform parent, string name)
+        {
+            var child = parent.Find(name);
+            if (child != null) Destroy(child.gameObject);
+        }
+
+        private static int ReadPickerDimension(UIItemPicker picker, string name)
+        {
+            var field = AccessTools.Field(typeof(UIItemPicker), name);
+            if (field == null) throw new MissingFieldException(typeof(UIItemPicker).FullName, name);
+            int value = Convert.ToInt32(field.IsLiteral ? field.GetRawConstantValue() : field.GetValue(field.IsStatic ? null : picker));
+            if (value <= 0) throw new InvalidOperationException("Invalid item picker dimension: " + name);
+            return value;
+        }
+
+        public static void TryCreate()
+        {
+            if (EditorReady) return;
+            try
+            {
+                Create();
+                EditorReady = true;
+                LogManager.Logger.LogInfo("Stack size editor initialized.");
+            }
+            catch (Exception e)
+            {
+                Main.stackSizeChangerMode = false;
+                foreach (var obj in new[] { stackSizeButton, resetButton, selectedItem, numTextsBase, prefabNumText != null ? prefabNumText.gameObject : null })
+                    if (obj != null) Destroy(obj);
+                EditorReady = false;
+                LogManager.Logger.LogWarning("Stack size editor unavailable; global multiplier still active. " + e);
+            }
+        }
+
+        private static void Create()
+        {
+            var game = UIRoot.instance.uiGame;
+            var picker = game.itemPicker;
+            ItemPicker = picker.gameObject;
+            int columns = ReadPickerDimension(picker, "colCount");
+            int rows = ReadPickerDimension(picker, "rowCount");
+            int gridSize = ReadPickerDimension(picker, "kGridSize");
+            Main.maxIndex = checked(columns * rows);
+            numTexts = new Text[Main.maxIndex];
+            var content = ItemPicker.transform.Find("content");
+            prefabNumText = Instantiate(game.inventoryWindow.inventory.prefabNumText, content);
+            prefabNumText.fontSize = 14;
+            var outline = GetOrAddComponent<Outline>(prefabNumText.gameObject);
+            outline.effectDistance = new Vector2(2, 2);
+            outline.enabled = true;
+            var shadow = GetOrAddComponent<Shadow>(prefabNumText.gameObject);
+            shadow.effectDistance = new Vector2(2, 2);
+            shadow.enabled = true;
+            prefabNumText.gameObject.GetComponent<RectTransform>().sizeDelta = new Vector2(gridSize, 24);
+
 
             //選択アイテム用ベースオブジェクト
             numTextsBase = new GameObject();
-            numTextsBase.transform.SetParent(ItemPicker.transform.Find("content").gameObject.transform, false);
+            numTextsBase.transform.SetParent(content, false);
             numTextsBase.name = "numTextsBase";
             numTextsBase.transform.localPosition = new Vector3(-273, 5, 0);
             numTextsBase.SetActive(false);
@@ -72,27 +102,24 @@ namespace DSPMultiplyStackSize
             //スタックサイズ表示用のTextを作成
             for (int i = 0; i < Main.maxIndex; i++)
             {
-                //LogManager.Logger.LogInfo("-------------------------------------------------------------i : " + i);
                 numTexts[i] = Instantiate(prefabNumText, numTextsBase.gameObject.transform);
                 numTexts[i].name = "numTexts" + i;
-                int row = i % 12;
-                int col = i / 12;
-                numTexts[i].rectTransform.anchoredPosition = new Vector2((float)(row * 46 - 5), (float)(col * -46 - 29));
+                int row = i % columns;
+                int col = i / columns;
+                numTexts[i].rectTransform.anchoredPosition = new Vector2(row * gridSize - 5 - gridSize, col * -gridSize - 29);
 
             }
 
-            //LogManager.Logger.LogInfo("-------------------------------------------------------------numTexts");
             //選択アイテム用ベースオブジェクト
             selectedItem = new GameObject();
             selectedItem.transform.SetParent(ItemPicker.transform, false);
             selectedItem.name = "selectedItem";
-            selectedItem.transform.localPosition = new Vector3(-95, -5, 0);
+            selectedItem.transform.localPosition = new Vector3(-55, -5, 0);
             selectedItem.SetActive(false);
 
-            //LogManager.Logger.LogInfo("-------------------------------------------------------------selectedItem");
 
             //スタックサイズ入力用フィールド
-            selectedItemStackSizeInput = Instantiate(GameObject.Find("UI Root/Overlay Canvas/In Game/Windows/Blueprint Browser/inspector-group/group-1/input-short-text"), selectedItem.transform);
+            selectedItemStackSizeInput = Instantiate(game.blueprintBrowser.inspector.shortTextInput.gameObject, selectedItem.transform);
             selectedItemStackSizeInput.name = "inputText"; ;
             selectedItemStackSizeInput.GetComponent<InputField>().contentType = InputField.ContentType.IntegerNumber;
             selectedItemStackSizeInput.GetComponent<InputField>().characterLimit = 6;
@@ -101,32 +128,32 @@ namespace DSPMultiplyStackSize
             selectedItemStackSizeInput.SetActive(true);
             Destroy(selectedItemStackSizeInput.GetComponent<UIButton>());
 
-            //LogManager.Logger.LogInfo("-------------------------------------------------------------selectedItemStackSizeInput");
 
             //選択アイテム画像
-            selectedItemIcon = Instantiate(GameObject.Find("UI Root/Overlay Canvas/In Game/Windows/Replicator Window/recipe-tree/center-icon")) as GameObject;
+            selectedItemIcon = Instantiate(game.replicator.treeMainIcon0.transform.parent.gameObject);
             selectedItemIcon.transform.SetParent(selectedItem.transform, false);
             selectedItemIcon.transform.localPosition = new Vector3(300, -75, 0);
             selectedItemIcon.transform.Find("place-text").GetComponentInChildren<Text>().text = "Selected Item".Translate();
-            Destroy(selectedItemIcon.transform.Find("vline-m").gameObject);
-            Destroy(selectedItemIcon.transform.Find("hline-0").gameObject);
-            Destroy(selectedItemIcon.transform.Find("hline-1").gameObject);
-            Destroy(selectedItemIcon.transform.Find("icon 2").gameObject);
-            Destroy(selectedItemIcon.transform.Find("text 1").gameObject);
-            Destroy(selectedItemIcon.transform.Find("text 2").gameObject);
-            Destroy(selectedItemIcon.transform.Find("time-text").gameObject);
-            Destroy(selectedItemIcon.transform.Find("time-text").gameObject);
+            DestroyChildIfPresent(selectedItemIcon.transform, "vline-m");
+            DestroyChildIfPresent(selectedItemIcon.transform, "hline-0");
+            DestroyChildIfPresent(selectedItemIcon.transform, "hline-1");
+            DestroyChildIfPresent(selectedItemIcon.transform, "icon 2");
+            DestroyChildIfPresent(selectedItemIcon.transform, "text 1");
+            DestroyChildIfPresent(selectedItemIcon.transform, "text 2");
+            DestroyChildIfPresent(selectedItemIcon.transform, "time-text");
             selectedItemIcon.SetActive(true);
 
-            //LogManager.Logger.LogInfo("-------------------------------------------------------------selectedItemIcon");
 
             //選択アイテム名用テキスト
-            selectedItemName = Instantiate(GameObject.Find("UI Root/Overlay Canvas/In Game/Common Tools/Item Picker/title-text"), selectedItem.transform) as GameObject;
-            selectedItemName.transform.localPosition = new Vector3(350, -47, 0);
+            selectedItemName = Instantiate(selectedItemIcon.transform.Find("place-text").gameObject, selectedItem.transform);
+            selectedItemName.transform.localPosition = new Vector3(445, -60, 0);
+            var nameText = selectedItemName.GetComponent<Text>();
+            nameText.fontSize = 16;
+            nameText.text = "";
+            nameText.alignment = TextAnchor.MiddleLeft;
             selectedItemName.SetActive(true);
 
 
-            //LogManager.Logger.LogInfo("-------------------------------------------------------------selectedItemName");
 
             //「stacksize」ラベル
             stackSizeLabel = Instantiate(selectedItemIcon.transform.Find("place-text").gameObject, selectedItem.transform) as GameObject;
@@ -135,8 +162,8 @@ namespace DSPMultiplyStackSize
             stackSizeLabel.SetActive(true);
 
             //「適応」ボタン
-            applyButton = Instantiate(GameObject.Find("UI Root/Overlay Canvas/In Game/Windows/Station Window/storage-box-0/popup-box/sd-option-button-0"), selectedItem.transform) as GameObject;
-            applyButton.transform.localPosition = new Vector3(510, -85, 0);
+            applyButton = Instantiate(game.stationWindow.storageUIPrefab.localSdButton.gameObject, selectedItem.transform);
+            applyButton.transform.localPosition = new Vector3(565, -87, 0);
             applyButton.name = "applyButton";
             applyButton.GetComponentInChildren<Text>().text = "Apply".Translate();
             applyButton.GetComponent<RectTransform>().sizeDelta = new Vector2(60, 26);
@@ -145,18 +172,13 @@ namespace DSPMultiplyStackSize
 
             //「リセット」ボタン
             resetButton = Instantiate(applyButton, ItemPicker.transform) as GameObject;
-            resetButton.transform.localPosition = new Vector3(545, -105, 0);
+            resetButton.transform.localPosition = new Vector3(580, -105, 0);
             resetButton.name = "resetButton";
             resetButton.GetComponent<RectTransform>().sizeDelta = new Vector2(40, 20);
             resetButton.GetComponentInChildren<Text>().text = "Reset".Translate();
             resetButton.GetComponent<Image>().color = new Color(1.0f, 0.68f, 0.45f, 0.7f);
-            resetButton.SetActive(true);
+            resetButton.SetActive(false);
 
-            //「X」ボタン
-            btnBox = Instantiate(GameObject.Find("UI Root/Overlay Canvas/In Game/Windows/Inserter Window/panel-bg/btn-box"), ItemPicker.transform) as GameObject;
-            btnBox.transform.localPosition = new Vector3(570, 0, 0);
-            btnBox.name = "btnBox";
-            btnBox.SetActive(true);
 
             //スタックサイズエディタボタンの作成
             GameObject titleText = GameObject.Find("UI Root/Overlay Canvas/In Game/Windows/Player Inventory/panel-bg/title-text");
@@ -180,12 +202,21 @@ namespace DSPMultiplyStackSize
             stackSizeButton.GetComponent<Button>().onClick.AddListener(OnClickStackSizeButton);
             applyButton.GetComponent<Button>().onClick.AddListener(OnClickApplyButton);
             resetButton.GetComponent<Button>().onClick.AddListener(OnClickResetButton);
-            btnBox.GetComponentInChildren<Button>().onClick.AddListener(OnClickCloseButton);
 
+        }
+
+        public static void ClearSelection()
+        {
+            Patch.selectedProto = null;
+            selectedItemName.GetComponent<Text>().text = "";
+            var icon = selectedItemIcon.transform.Find("icon 1");
+            if (icon != null) icon.gameObject.SetActive(false);
+            selectedItemStackSizeInput.GetComponent<InputField>().text = "";
         }
 
         public static void OnClickStackSizeButton()
         {
+            if (!EditorReady) return;
             if (UIItemPicker.isOpened)
             {
                 Main.stackSizeChangerMode = false;
@@ -194,120 +225,68 @@ namespace DSPMultiplyStackSize
             }
             Main.stackSizeChangerMode = true;
             UIRoot.instance.uiGame.itemPicker._Open();
-            //itemPicker.pickerTrans.anchoredPosition = pos;
-
         }
 
         public static void OnClickApplyButton()
         {
-            //foreach (var item in LDB.items.dataArray)
-            //{
-            //    if (item != null && stacksize != item.StackSize)
-            //    {
-            //        if (item.ID == Patch.selectedProto.ID)
-            //        {
-            //            break;
-            //        }
-            //    }
-            //}
-            ItemProto itemProto = LDB.items.Select(Patch.selectedProto.ID);
-            int stacksize = int.Parse(UI.selectedItemStackSizeInput.GetComponent<InputField>().text);
+            if (!EditorReady || Patch.selectedProto == null) return;
+            var item = LDB.items.Select(Patch.selectedProto.ID);
+            if (item == null || !int.TryParse(selectedItemStackSizeInput.GetComponent<InputField>().text, out int stackSize) || stackSize <= 0) return;
+            if (item.StackSize == stackSize) return;
 
-            if (itemProto.StackSize != stacksize)
-            {
-                itemProto.StackSize = stacksize;
-                StorageComponent.itemStackCount[itemProto.ID] = stacksize;
-                //Patch.selectedProto.StackSize = int.Parse(UI.selectedItemStackSizeInput.GetComponent<InputField>().text);
-
-                //LDB.items.dataArray[Patch.selectedProto.ID].StackSize = int.Parse(UI.selectedItemStackSizeInput.GetComponent<InputField>().text);
-
-                if (Main.stackSizeDictionary.ContainsKey(Patch.selectedProto.ID))
-                {
-                    Main.stackSizeDictionary[Patch.selectedProto.ID] = stacksize;
-                }
-                else
-                {
-                    Main.stackSizeDictionary.Add(Patch.selectedProto.ID, stacksize);
-                }
-                
-                File.WriteAllText(Main.jsonFilePath, JSON.ToJson(Main.stackSizeDictionary));
-                //selectedItem.SetActive(false);
-                UI.selectedItemName.GetComponent<Text>().text = "";
-                UI.selectedItemIcon.transform.Find("icon 1").gameObject.SetActive(false);
-                UI.selectedItemStackSizeInput.GetComponent<InputField>().text = "";
-                UI.refreshNumTexts();
-
-            }
+            Patch.SetStackSize(item, stackSize);
+            Main.stackSizeDictionary[item.ID] = stackSize;
+            SaveOverrides();
+            ClearSelection();
+            refreshNumTexts();
         }
-
-
 
         public static void OnClickResetButton()
         {
-            messageBox = UIMessageBox.Show(
-                "DSPMultiplyStackSize".Translate(),
-                "Reset all stack sizes?".Translate(),
-                "Cancel".Translate(),
-                "Reset".Translate(),
-                0,
-                null,
-                new UIMessageBox.Response(Reset)
-            );
-
+            if (!EditorReady) return;
+            messageBox = UIMessageBox.Show("DSPMultiplyStackSize".Translate(), "Reset all stack sizes?".Translate(), "Cancel".Translate(), "Reset".Translate(), 0, null, Reset);
         }
-
 
         public static void OnClickCloseButton()
         {
+            if (!EditorReady) return;
             selectedItem.SetActive(false);
-            btnBox.SetActive(false);
             resetButton.SetActive(false);
-            UI.numTextsBase.SetActive(false);
+            numTextsBase.SetActive(false);
             Main.stackSizeChangerMode = false;
             UIItemPicker.Close();
         }
 
-
         public static void refreshNumTexts()
         {
-            for (int i = 0; i < Main.maxIndex; i++)
+            if (!EditorReady) return;
+            var items = Patch.GetPickerItems(UIRoot.instance.uiGame.itemPicker);
+            for (int i = 0; i < numTexts.Length; i++)
             {
-                if (UIRoot.instance.uiGame.itemPicker.protoArray[i] != null)
-                {
-                    numTexts[i].text = UIRoot.instance.uiGame.itemPicker.protoArray[i].StackSize.ToString();
-                    //numTexts[i].text = "99999";
-                    numTexts[i].gameObject.SetActive(true);
-
-                    if (Main.stackSizeDictionary.ContainsKey(UIRoot.instance.uiGame.itemPicker.protoArray[i].ID))
-                    {
-                        numTexts[i].color = editedColor;
-                    }
-                    else
-                    {
-                        numTexts[i].color = normalColor;
-                    }
-                }
-                else
-                {
-                    numTexts[i].gameObject.SetActive(false);
-                }
+                var item = items != null && i < items.Length ? items[i] : null;
+                numTexts[i].gameObject.SetActive(item != null);
+                if (item == null) continue;
+                numTexts[i].text = item.StackSize.ToString();
+                numTexts[i].color = Main.stackSizeDictionary.ContainsKey(item.ID) ? editedColor : normalColor;
             }
         }
 
         public static void Reset()
         {
+            if (!EditorReady) return;
             Main.stackSizeDictionary.Clear();
-            File.WriteAllText(Main.jsonFilePath, JSON.ToJson(Main.stackSizeDictionary));
-
             foreach (var item in LDB.items.dataArray)
-            {
-                int stacksize = Main.stackSizeDictionaryOrigin[item.ID];
-                item.StackSize = stacksize;
-                StorageComponent.itemStackCount[item.ID] = stacksize;
-            }
-
+                if (item != null && Main.stackSizeDictionaryOrigin.TryGetValue(item.ID, out int stackSize))
+                    Patch.SetStackSize(item, stackSize);
+            SaveOverrides();
+            ClearSelection();
             refreshNumTexts();
+        }
 
+        private static void SaveOverrides()
+        {
+            try { StackSizeSettings.Save(Main.jsonFilePath, Main.stackSizeDictionary); }
+            catch (Exception e) { LogManager.Logger.LogWarning("Could not save stack-size overrides. " + e); }
         }
     }
 }

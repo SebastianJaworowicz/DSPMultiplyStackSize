@@ -1,112 +1,91 @@
-﻿using BepInEx;
-using BepInEx.Configuration;
-using UnityEngine;
-using UnityEngine.UI;
-using UnityEngine.Events;
-using UnityEngine.EventSystems;
-using System.Reflection.Emit;
-using System.Collections.Generic;
-using System.ComponentModel;
-using System.Linq;
-using System.Text;
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
+using BepInEx;
+using BepInEx.Configuration;
 using BepInEx.Logging;
 using HarmonyLib;
-using System.Reflection;
-using System.Security;
-using System.Security.Permissions;
-using UnityEngine.Rendering;
-using Steamworks;
-using TranslationCommon.SimpleJSON;
+using UnityEngine;
 
 namespace DSPMultiplyStackSize
 {
-    [BepInPlugin("Appun.DSP.plugin.MultiplyStackSize", "DSPMultiplyStackSize", "1.0.7")]
-
+    [BepInPlugin("Appun.DSP.plugin.MultiplyStackSize", "DSPMultiplyStackSize", "1.0.14")]
     public class Main : BaseUnityPlugin
     {
-        public static bool StackSizeUpdated = false;
-
+        public static bool StackSizeUpdated;
         public static Sprite stackIcon;
-
         public static ConfigEntry<int> configMultiplyStackSize;
         public static ConfigEntry<bool> editWarperSlotStackSize;
-
-
-        public static bool stackSizeChangerMode = false;
+        public static bool stackSizeChangerMode;
         public static int maxIndex;
-        
-        public static Dictionary<int, int> stackSizeDictionaryOrigin = new Dictionary<int, int>();
+        public static readonly Dictionary<int, int> stackSizeDictionaryOrigin = new Dictionary<int, int>();
         public static Dictionary<int, int> stackSizeDictionary = new Dictionary<int, int>();
-        public static string PluginPath = System.IO.Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
+        public static string PluginPath = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
         public static string jsonFilePath;
-
 
         public void Start()
         {
-
-
             configMultiplyStackSize = Config.Bind("General", "StackSizeMultiplier", 5, "Multiplies the stack size of all items.");
             editWarperSlotStackSize = Config.Bind("General", "changeWarperSlotStackSize", true, "change Mecha Warper Slot Stack Size ");
-
             LogManager.Logger = Logger;
+
+            jsonFilePath = Path.Combine(Paths.ConfigPath, "stackSizeDictionary.json");
+            try
+            {
+                if (!File.Exists(jsonFilePath))
+                {
+                    // Older versions saved the dictionary in the plugin directory.
+                    string legacyPath = Path.Combine(PluginPath, "stackSizeDictionary.json");
+                    if (File.Exists(legacyPath))
+                        stackSizeDictionary = StackSizeSettings.Load(legacyPath);
+                    StackSizeSettings.Save(jsonFilePath, stackSizeDictionary);
+                }
+                else
+                {
+                    stackSizeDictionary = StackSizeSettings.Load(jsonFilePath);
+                }
+            }
+            catch (Exception e)
+            {
+                LogManager.Logger.LogWarning("Could not read stack-size overrides; using global multiplier. " + e);
+            }
+
+            // Stack-size updates do not depend on constructing the optional editor.
             Harmony.CreateAndPatchAll(Assembly.GetExecutingAssembly());
-
-            //辞書ファイルの読み込み
-            jsonFilePath = Path.Combine(PluginPath, "stackSizeDictionary.json");
-
-            if (!File.Exists(jsonFilePath))
-            {
-                //LogManager.Logger.LogInfo("File not found" + jsonFilePath);
-                File.WriteAllText(jsonFilePath, JSON.ToJson("{}"));
-            }
-            else
-            {
-                stackSizeDictionary = JSON.FromJson<Dictionary<int, int>>(File.ReadAllText(jsonFilePath));
-                //LogManager.Logger.LogInfo("GridIndex dictionary load finish.");
-            }
-
-            //アイコンの読み込み
             LoadIcon();
-
-            //アイテム選択用のUIを作成
-            maxIndex = UIItemPicker.colCount * UIItemPicker.rowCount;
-            UI.Create();
-
-            //LogManager.Logger.LogInfo("-------------------------------------------------------------maxIndex : " + maxIndex);
-
+            UI.TryCreate();
         }
-
 
         public static void LoadIcon()
         {
             try
             {
-                var assetBundle = AssetBundle.LoadFromStream(Assembly.GetExecutingAssembly().GetManifestResourceStream("DSPMultiplyStackSize.multiplystacksize"));
-                if (assetBundle == null)
+                using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("DSPMultiplyStackSize.multiplystacksize"))
                 {
-                    LogManager.Logger.LogInfo("Icon loaded.");
-                }
-                else
-                {
+                    if (stream == null)
+                    {
+                        LogManager.Logger.LogWarning("Stack size icon resource missing.");
+                        return;
+                    }
+                    var assetBundle = AssetBundle.LoadFromStream(stream);
+                    if (assetBundle == null)
+                    {
+                        LogManager.Logger.LogWarning("Stack size icon bundle could not be loaded.");
+                        return;
+                    }
                     stackIcon = assetBundle.LoadAsset<Sprite>("StackSize");
                     assetBundle.Unload(false);
                 }
             }
             catch (Exception e)
             {
-                LogManager.Logger.LogInfo("e.Message " + e.Message);
-                LogManager.Logger.LogInfo("e.StackTrace " + e.StackTrace);
+                LogManager.Logger.LogWarning("Could not load stack size icon. " + e);
             }
         }
-
-
     }
 
-
-
-    public class LogManager
+    public static class LogManager
     {
         public static ManualLogSource Logger;
     }

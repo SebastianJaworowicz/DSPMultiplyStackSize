@@ -103,13 +103,30 @@ namespace DSPMultiplyStackSize
             LogManager.Logger.LogInfo($"Stack sizes updated successfully: {count} items, multiplier {Main.configMultiplyStackSize.Value}.");
         }
 
-        // The active warper-slot hook in the 1.0.13 release was UIMechaWindow._OnOpen.
-        // Honor the original option and update the existing storage grid, without replacing its contents.
+        // Apply capacity during game initialization, independently of the mecha UI.
+        [HarmonyPostfix, HarmonyPatch(typeof(Mecha), "Init")]
+        public static void Mecha_Init_Postfix(Mecha __instance)
+        {
+            UpdateWarperStorage(__instance.warpStorage);
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(Mecha), "SetForNewGame")]
+        public static void Mecha_SetForNewGame_Postfix(Mecha __instance)
+        {
+            UpdateWarperStorage(__instance.warpStorage);
+        }
+
+        // Refresh capacity when opening the UI, including after a per-item override.
         [HarmonyPostfix, HarmonyPatch(typeof(UIMechaWindow), "_OnOpen")]
         public static void UIMechaWindow_OnOpen_Postfix(UIMechaWindow __instance)
         {
             if (!Main.editWarperSlotStackSize.Value || __instance.warpGrid == null) return;
-            var storage = Traverse.Create(__instance.warpGrid).Field("storage").GetValue<StorageComponent>();
+            UpdateWarperStorage(Traverse.Create(__instance.warpGrid).Field("storage").GetValue<StorageComponent>());
+        }
+
+        private static void UpdateWarperStorage(StorageComponent storage)
+        {
+            if (!Main.editWarperSlotStackSize.Value) return;
             const int warperId = 1210;
             var item = LDB.items?.Select(warperId);
             if (storage?.grids == null || storage.grids.Length == 0 || item == null) return;
